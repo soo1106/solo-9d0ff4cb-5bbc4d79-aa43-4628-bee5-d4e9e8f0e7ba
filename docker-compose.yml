@@ -1,0 +1,14 @@
+services:
+  blockdisk:
+    build: .
+    container_name: blockdisk-drill
+    ports:
+      - "8080:5000"
+    environment:
+      DISK_FILE: /data/disk.img
+      BLOCK_SIZE: "512"
+      NUM_BLOCKS: "64"
+    volumes:
+      # 绑定挂载,方便值班员在宿主机直接查看/校验真实盘文件
+      - ./data:/data
+    restart: unless-stopped

@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>块盘演练 · 双链路共一盘</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bd:#d0d7de; --bg:#f6f8fa; --ok:#1a7f37; --warn:#9a6700; --bad:#cf222e; --mut:#57606a; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         margin: 0; background: var(--bg); color: #1f2328; }
+  header { background: #0b3d62; color: #fff; padding: 12px 20px; }
+  header h1 { margin: 0; font-size: 18px; }
+  header .sub { font-size: 12px; opacity: .85; margin-top: 2px; }
+  main { max-width: 1180px; margin: 16px auto; padding: 0 12px; display: grid;
+         grid-template-columns: 1fr 1fr; gap: 12px; }
+  .card { background: #fff; border: 1px solid var(--bd); border-radius: 8px; padding: 12px 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 15px; border-bottom: 1px solid var(--bd); padding-bottom: 6px; }
+  .wide { grid-column: 1 / -1; }
+  button { cursor: pointer; border: 1px solid var(--bd); border-radius: 6px; background: #fff;
+           padding: 5px 12px; font-size: 13px; }
+  button:hover { background: #f0f3f6; }
+  button.primary { background: #0b3d62; color: #fff; border-color: #0b3d62; }
+  button.warn { background: #fff8e6; border-color: #d4a72c; color: var(--warn); }
+  button.sm { padding: 2px 8px; font-size: 12px; }
+  input, select, textarea { border: 1px solid var(--bd); border-radius: 6px; padding: 5px 8px;
+           font-size: 13px; font-family: inherit; }
+  label { font-size: 13px; color: var(--mut); display: block; margin: 6px 0 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
+  th { color: var(--mut); font-weight: 600; font-size: 12px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+  .b-held { background: #fff3cd; color: var(--warn); }
+  .b-synced { background: #d3f9d8; color: var(--ok); }
+  .b-covered { background: #e9ecef; color: var(--mut); }
+  .b-open { background: #ffe8d9; color: #bc4c00; }
+  .b-done { background: #d3f9d8; color: var(--ok); }
+  .gate { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--bd);
+          border-radius: 6px; margin-bottom: 8px; }
+  .gate .name { font-weight: 700; font-family: monospace; }
+  .muted { color: var(--mut); font-size: 12px; }
+  .logbox { max-height: 220px; overflow-y: auto; font-family: monospace; font-size: 12px; }
+  .logbox div { padding: 2px 0; border-bottom: 1px dashed #eee; }
+  .flushstat { padding: 8px; border-radius: 6px; margin-bottom: 8px; font-size: 13px; }
+  .f-open { background: #fff3cd; }
+  .f-done { background: #d3f9d8; }
+  .f-none { background: #f0f3f6; color: var(--mut); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
+  .row > div { min-width: 120px; }
+  #msg { font-size: 13px; margin-top: 6px; min-height: 18px; }
+  .mono { font-family: monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>块盘演练 — 两条链路共用一个本地盘文件</h1>
+  <div class="sub">盘文件 <span class="mono" id="diskfile">…</span> ·
+    {{ num_blocks }} 块 × {{ block_size }} 字节 · 链路:{{ links|join(" / ") }}</div>
+</header>
+<main>
+
+  <div class="card">
+    <h2>① 链路闸门</h2>
+    <div id="gates"></div>
+    <div class="muted">闸门暂扣时,该链路新受理的写入自动排队,等待放行。</div>
+  </div>
+
+  <div class="card">
+    <h2>② 写入数据</h2>
+    <div class="row">
+      <div><label>路径(链路)</label>
+        <select id="w-link">{% for l in links %}<option value="{{ l }}">{{ l }}</option>{% endfor %}</select>
+      </div>
+      <div><label>块号(0~{{ num_blocks - 1 }})</label>
+        <input id="w-block" type="number" min="0" max="{{ num_blocks - 1 }}" value="0" style="width:90px">
+      </div>
+    </div>
+    <label>数据(落盘按 {{ block_size }} 字节截断/补零)</label>
+    <textarea id="w-data" rows="2" style="width:100%"></textarea>
+    <div style="margin-top:8px">
+      <button class="primary" onclick="submitWrite('direct')">直接写入</button>
+      <button class="warn" onclick="submitWrite('hold')">暂扣提交</button>
+    </div>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>③ 刷盘</h2>
+    <button class="primary" onclick="doFlush()">发起刷盘</button>
+    <div id="flushbox" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card">
+    <h2>④ 暂扣队列(仍在等待的写入) <button class="sm" onclick="releaseAll()">全部放行</button></h2>
+    <div id="heldbox"></div>
+  </div>
+
+  <div class="card wide">
+    <h2>⑤ 实际盘面 <button class="sm primary" onclick="readDisk()">读取盘面</button>
+      <span class="muted" id="diskread"></span></h2>
+    <div id="diskbox" class="muted">尚未读取。</div>
+  </div>
+
+  <div class="card">
+    <h2>⑥ 最近写入记录</h2>
+    <div id="recentbox"></div>
+  </div>
+
+  <div class="card">
+    <h2>⑦ 事件日志 <button class="sm warn" style="float:right" onclick="doReset()">重置演练</button></h2>
+    <div class="logbox" id="logbox"></div>
+  </div>
+
+</main>
+<script>
+const STATE_LABEL = {HELD:'暂扣中', SYNCED:'已同步', COVERED:'被覆盖'};
+const STATE_CLS = {HELD:'b-held', SYNCED:'b-synced', COVERED:'b-covered'};
+
+async function api(path, method='GET', body=null) {
+  const opt = {method, headers: {'Content-Type': 'application/json'}};
+  if (body) opt.body = JSON.stringify(body);
+  const r = await fetch(path, opt);
+  return r.json();
+}
+function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+function say(m, ok=true){const e=document.getElementById('msg');
+  e.textContent=m; e.style.color=ok?'#1a7f37':'#cf222e';}
+
+async function submitWrite(mode) {
+  const body = {link: document.getElementById('w-link').value,
+                block: document.getElementById('w-block').value,
+                data: document.getElementById('w-data').value, mode};
+  const r = await api('/api/write', 'POST', body);
+  say(r.ok ? `写入 #${r.write.seq} 已受理(${STATE_LABEL[r.write.state]})` : (r.msg||'失败'), r.ok);
+  refresh();
+}
+async function releaseOne(seq){ await api('/api/release/'+seq, 'POST'); refresh(); }
+async function releaseAll(){ const r=await api('/api/release_all','POST');
+  say(`已放行 ${r.count} 笔`); refresh(); }
+async function toggleGate(link, held){ await api('/api/gate/'+link, 'POST', {held}); refresh(); }
+async function doFlush(){ const r=await api('/api/flush','POST');
+  say(r.ok ? '刷盘已发起' : (r.msg||'失败'), r.ok); refresh(); }
+async function doReset(){ if(!confirm('清零盘面并复位全部状态?'))return;
+  await api('/api/reset','POST'); say('已重置'); refresh();
+  document.getElementById('diskbox').textContent='尚未读取。'; }
+
+async function readDisk() {
+  const r = await api('/api/disk');
+  document.getElementById('diskread').textContent = '读取于 '+r.read_at;
+  const box = document.getElementById('diskbox');
+  if (!r.blocks.length) { box.innerHTML='<span class="muted">盘面全零,无任何数据块。</span>'; return; }
+  let h = '<table><tr><th>块号</th><th>已用字节</th><th>内容预览(文本)</th><th>最近落盘序号</th></tr>';
+  for (const b of r.blocks)
+    h += `<tr><td class="mono">${b.block}</td><td>${b.used}</td>`+
+         `<td class="mono">${esc(b.text)}</td><td>${b.seq?('#'+b.seq):'—'}</td></tr>`;
+  box.innerHTML = h+'</table>';
+}
+
+async function refresh() {
+  const s = await api('/api/status');
+  document.getElementById('diskfile').textContent = s.meta.disk_file;
+
+  // 链路闸门
+  let g = '';
+  for (const l of s.links)
+    g += `<div class="gate"><span class="name">${esc(l.name)}</span>`+
+         (l.held ? '<span class="badge b-held">闸门:暂扣中</span>'+
+                   `<button class="sm" onclick="toggleGate('${l.name}',false)">放行链路</button>`
+                 : '<span class="badge b-synced">闸门:放行中</span>'+
+                   `<button class="sm warn" onclick="toggleGate('${l.name}',true)">暂扣链路</button>`)+
+         `</div>`;
+  document.getElementById('gates').innerHTML = g;
+
+  // 刷盘状态
+  let f = '';
+  if (s.flush) {
+    f = `<div class="flushstat f-open"><b>刷盘 #${s.flush.id} 进行中…</b> `+
+        `发起于 ${s.flush.started_at},边界:序号 ≤ ${s.flush.frontier} 的已受理写入须落盘或被覆盖;`+
+        `之后受理的不阻塞本轮。<br>仍在等待 <b>${s.flush.blocking.length}</b> 笔:`+
+        (s.flush.blocking.map(w=>`#${w.seq}(${w.link} 块${w.block})`).join('、')||'无')+`</div>`;
+  } else if (s.last_flush) {
+    f = `<div class="flushstat f-done"><b>刷盘 #${s.last_flush.id} 成功</b> `+
+        `发起于 ${s.last_flush.started_at},边界序号 ≤ ${s.last_flush.frontier},`+
+        `耗时 ${s.last_flush.duration_s}s。当前无进行中的刷盘。</div>`;
+  } else {
+    f = '<div class="flushstat f-none">尚未发起过刷盘。</div>';
+  }
+  document.getElementById('flushbox').innerHTML = f;
+
+  // 暂扣队列
+  let hd = '';
+  if (!s.held.length) hd = '<span class="muted">队列为空,没有等待中的写入。</span>';
+  else {
+    hd = '<table><tr><th>序号</th><th>链路</th><th>块号</th><th>数据</th><th>受理时间</th><th>说明</th><th></th></tr>';
+    for (const w of s.held)
+      hd += `<tr><td class="mono">#${w.seq}</td><td>${esc(w.link)}</td><td>${w.block}</td>`+
+            `<td class="mono">${esc(w.data)}</td><td>${w.accepted_at}</td>`+
+            `<td class="muted">${esc(w.note)}</td>`+
+            `<td><button class="sm primary" onclick="releaseOne(${w.seq})">放行</button></td></tr>`;
+    hd += '</table>';
+  }
+  document.getElementById('heldbox').innerHTML = hd;
+
+  // 最近写入
+  let rc = '<table><tr><th>序号</th><th>链路</th><th>块号</th><th>数据</th><th>状态</th><th>说明</th></tr>';
+  for (const w of s.recent)
+    rc += `<tr><td class="mono">#${w.seq}</td><td>${esc(w.link)}</td><td>${w.block}</td>`+
+          `<td class="mono">${esc(w.data)}</td>`+
+          `<td><span class="badge ${STATE_CLS[w.state]}">${STATE_LABEL[w.state]}</span></td>`+
+          `<td class="muted">${esc(w.note)}</td></tr>`;
+  document.getElementById('recentbox').innerHTML = rc+'</table>';
+
+  // 日志
+  document.getElementById('logbox').innerHTML =
+    s.log.map(e=>`<div>[${e.t}] ${esc(e.msg)}</div>`).join('') ||
+    '<span class="muted">暂无事件。</span>';
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
