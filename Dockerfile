@@ -11,6 +11,7 @@ COPY templates ./templates
 ENV DISK_FILE=/data/disk.img \
     BLOCK_SIZE=512 \
     NUM_BLOCKS=64 \
+    LOG_BLOCKS=4 \
     PORT=5000
 
 EXPOSE 5000

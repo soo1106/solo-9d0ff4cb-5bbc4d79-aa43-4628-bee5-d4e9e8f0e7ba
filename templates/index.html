@@ -22,6 +22,7 @@
   button:hover { background: #f0f3f6; }
   button.primary { background: #0b3d62; color: #fff; border-color: #0b3d62; }
   button.warn { background: #fff8e6; border-color: #d4a72c; color: var(--warn); }
+  button.danger { background: #ffebe9; border-color: #cf222e; color: var(--bad); }
   button.sm { padding: 2px 8px; font-size: 12px; }
   input, select, textarea { border: 1px solid var(--bd); border-radius: 6px; padding: 5px 8px;
            font-size: 13px; font-family: inherit; }
@@ -33,6 +34,8 @@
   .b-held { background: #fff3cd; color: var(--warn); }
   .b-synced { background: #d3f9d8; color: var(--ok); }
   .b-covered { background: #e9ecef; color: var(--mut); }
+  .b-paused { background: #ffe8d9; color: #bc4c00; }
+  .b-failed { background: #ffebe9; color: var(--bad); }
   .b-open { background: #ffe8d9; color: #bc4c00; }
   .b-done { background: #d3f9d8; color: var(--ok); }
   .gate { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--bd);
@@ -47,26 +50,29 @@
   .f-none { background: #f0f3f6; color: var(--mut); }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
   .row > div { min-width: 120px; }
-  #msg { font-size: 13px; margin-top: 6px; min-height: 18px; }
+  #msg, #lmsg { font-size: 13px; margin-top: 6px; min-height: 18px; }
   .mono { font-family: monospace; }
+  .logstat { font-size: 13px; padding: 8px; border-radius: 6px; background: #eef6ff; margin-bottom: 8px; }
+  .logblock { background: #eef6ff; }
 </style>
 </head>
 <body>
 <header>
   <h1>块盘演练 — 两条链路共用一个本地盘文件</h1>
   <div class="sub">盘文件 <span class="mono" id="diskfile">…</span> ·
-    {{ num_blocks }} 块 × {{ block_size }} 字节 · 链路:{{ links|join(" / ") }}</div>
+    普通块 {{ num_blocks }} 块 + 顺序写区 {{ log_blocks }} 块 = 共 {{ total_blocks }} 块,
+    每块 {{ block_size }} 字节 · 链路:{{ links|join(" / ") }}</div>
 </header>
 <main>
 
   <div class="card">
     <h2>① 链路闸门</h2>
     <div id="gates"></div>
-    <div class="muted">闸门暂扣时,该链路新受理的写入自动排队,等待放行。</div>
+    <div class="muted">闸门暂扣时,该链路新受理的普通写入与日志追加都自动排队,等待放行。</div>
   </div>
 
   <div class="card">
-    <h2>② 写入数据</h2>
+    <h2>② 普通块写入数据(块 0~{{ num_blocks - 1 }})</h2>
     <div class="row">
       <div><label>路径(链路)</label>
         <select id="w-link">{% for l in links %}<option value="{{ l }}">{{ l }}</option>{% endfor %}</select>
@@ -84,37 +90,66 @@
     <div id="msg"></div>
   </div>
 
+  <div class="card wide">
+    <h2>③ 故障日志追加(顺序写区:块 {{ num_blocks }}~{{ total_blocks - 1 }},共 {{ log_blocks }} 块)</h2>
+    <div class="logstat" id="logstat"></div>
+    <div class="row">
+      <div><label>路径(链路)</label>
+        <select id="l-link">{% for l in links %}<option value="{{ l }}">{{ l }}</option>{% endfor %}</select>
+      </div>
+    </div>
+    <label>故障日志内容(每条占一块,落盘成功后才占用下一空块)</label>
+    <textarea id="l-data" rows="2" style="width:100%"></textarea>
+    <div style="margin-top:8px">
+      <button class="primary" onclick="submitAppend('direct')">直接追加</button>
+      <button class="warn" onclick="submitAppend('hold')">暂扣提交</button>
+      <button class="danger" onclick="submitAppend('break')">停在落盘前</button>
+    </div>
+    <div id="lmsg"></div>
+  </div>
+
   <div class="card">
-    <h2>③ 刷盘</h2>
+    <h2>④ 普通刷盘</h2>
     <button class="primary" onclick="doFlush()">发起刷盘</button>
     <div id="flushbox" style="margin-top:10px"></div>
   </div>
 
   <div class="card">
-    <h2>④ 暂扣队列(仍在等待的写入) <button class="sm" onclick="releaseAll()">全部放行</button></h2>
+    <h2>⑤ 普通暂扣队列 <button class="sm" onclick="releaseAll()">全部放行</button></h2>
     <div id="heldbox"></div>
   </div>
 
   <div class="card wide">
-    <h2>⑤ 实际盘面 <button class="sm primary" onclick="readDisk()">读取盘面</button>
+    <h2>⑥ 故障日志队列(暂扣/暂停/失败)
+      <button class="sm primary" onclick="releaseAllLogs()">放行全部暂扣</button></h2>
+    <div id="logqbox"></div>
+  </div>
+
+  <div class="card wide">
+    <h2>⑦ 实际盘面 <button class="sm primary" onclick="readDisk()">读取盘面</button>
       <span class="muted" id="diskread"></span></h2>
     <div id="diskbox" class="muted">尚未读取。</div>
   </div>
 
   <div class="card">
-    <h2>⑥ 最近写入记录</h2>
+    <h2>⑧ 最近普通写入记录</h2>
     <div id="recentbox"></div>
   </div>
 
   <div class="card">
-    <h2>⑦ 事件日志 <button class="sm warn" style="float:right" onclick="doReset()">重置演练</button></h2>
+    <h2>⑨ 最近故障日志追加</h2>
+    <div id="recentlogbox"></div>
+  </div>
+
+  <div class="card wide">
+    <h2>⑩ 事件日志 <button class="sm warn" style="float:right" onclick="doReset()">重置演练</button></h2>
     <div class="logbox" id="logbox"></div>
   </div>
 
 </main>
 <script>
-const STATE_LABEL = {HELD:'暂扣中', SYNCED:'已同步', COVERED:'被覆盖'};
-const STATE_CLS = {HELD:'b-held', SYNCED:'b-synced', COVERED:'b-covered'};
+const STATE_LABEL = {HELD:'暂扣中', SYNCED:'已同步', COVERED:'被覆盖', PAUSED:'停在落盘前', FAILED:'模拟失败'};
+const STATE_CLS = {HELD:'b-held', SYNCED:'b-synced', COVERED:'b-covered', PAUSED:'b-paused', FAILED:'b-failed'};
 
 async function api(path, method='GET', body=null) {
   const opt = {method, headers: {'Content-Type': 'application/json'}};
@@ -123,7 +158,7 @@ async function api(path, method='GET', body=null) {
   return r.json();
 }
 function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
-function say(m, ok=true){const e=document.getElementById('msg');
+function say(id, m, ok=true){const e=document.getElementById(id);
   e.textContent=m; e.style.color=ok?'#1a7f37':'#cf222e';}
 
 async function submitWrite(mode) {
@@ -131,17 +166,41 @@ async function submitWrite(mode) {
                 block: document.getElementById('w-block').value,
                 data: document.getElementById('w-data').value, mode};
   const r = await api('/api/write', 'POST', body);
-  say(r.ok ? `写入 #${r.write.seq} 已受理(${STATE_LABEL[r.write.state]})` : (r.msg||'失败'), r.ok);
+  say('msg', r.ok ? `写入 #${r.write.seq} 已受理(${STATE_LABEL[r.write.state]})` : (r.msg||'失败'), r.ok);
+  refresh();
+}
+async function submitAppend(mode) {
+  const body = {link: document.getElementById('l-link').value,
+                msg: document.getElementById('l-data').value, mode};
+  const r = await api('/api/append', 'POST', body);
+  if (r.ok) {
+    const a = r.append;
+    say('lmsg', `日志 L#${a.lid} 已受理(${STATE_LABEL[a.state]})` +
+        (a.block != null ? `,占用块 ${a.block}` : ''), true);
+  } else say('lmsg', r.msg || '失败', false);
   refresh();
 }
 async function releaseOne(seq){ await api('/api/release/'+seq, 'POST'); refresh(); }
 async function releaseAll(){ const r=await api('/api/release_all','POST');
-  say(`已放行 ${r.count} 笔`); refresh(); }
+  say('msg', `已放行 ${r.count} 笔`); refresh(); }
+async function releaseLog(lid){ const r=await api('/api/log-release/'+lid,'POST');
+  say('lmsg', r.ok ? ('L#'+lid+(r.idempotent?(' 早已同步,返回原块号 '+r.block):' 已放行')) : (r.msg||'失败'), r.ok);
+  refresh(); }
+async function releaseAllLogs(){ const r=await api('/api/log-release-all','POST');
+  say('lmsg', `已放行 ${r.count} 笔暂扣日志`); refresh(); }
+async function continueLog(lid){ const r=await api('/api/log-continue/'+lid,'POST');
+  say('lmsg', r.ok ? ('L#'+lid+' 已继续落盘'+(r.append.block!=null?(' → 块 '+r.append.block):'')) : (r.msg||'失败'), r.ok);
+  refresh(); }
+async function failLog(lid){ await api('/api/log-fail/'+lid,'POST');
+  say('lmsg', `L#${lid} 已模拟失败,未占块,可重试`, false); refresh(); }
+async function retryLog(lid){ const r=await api('/api/log-retry/'+lid,'POST');
+  say('lmsg', r.ok ? ('L#'+lid+' 重试'+(r.idempotent?(' 返回原块号 '+r.block):(r.append.block!=null?(' → 块 '+r.append.block):''))) : (r.msg||'失败'), r.ok);
+  refresh(); }
 async function toggleGate(link, held){ await api('/api/gate/'+link, 'POST', {held}); refresh(); }
 async function doFlush(){ const r=await api('/api/flush','POST');
-  say(r.ok ? '刷盘已发起' : (r.msg||'失败'), r.ok); refresh(); }
-async function doReset(){ if(!confirm('清零盘面并复位全部状态?'))return;
-  await api('/api/reset','POST'); say('已重置'); refresh();
+  say('msg', r.ok ? '刷盘已发起' : (r.msg||'失败'), r.ok); refresh(); }
+async function doReset(){ if(!confirm('清零整盘(含顺序写区)并复位全部状态?'))return;
+  await api('/api/reset','POST'); say('msg','已重置'); refresh();
   document.getElementById('diskbox').textContent='尚未读取。'; }
 
 async function readDisk() {
@@ -149,11 +208,23 @@ async function readDisk() {
   document.getElementById('diskread').textContent = '读取于 '+r.read_at;
   const box = document.getElementById('diskbox');
   if (!r.blocks.length) { box.innerHTML='<span class="muted">盘面全零,无任何数据块。</span>'; return; }
-  let h = '<table><tr><th>块号</th><th>已用字节</th><th>内容预览(文本)</th><th>最近落盘序号</th></tr>';
+  let h = '<table><tr><th>分区</th><th>块号</th><th>链路/序号</th><th>已用字节</th><th>内容预览</th></tr>';
   for (const b of r.blocks)
-    h += `<tr><td class="mono">${b.block}</td><td>${b.used}</td>`+
-         `<td class="mono">${esc(b.text)}</td><td>${b.seq?('#'+b.seq):'—'}</td></tr>`;
+    h += `<tr${b.area==='log'?' class="logblock"':''}><td>${b.area==='log'?'顺序写区':'普通块'}</td>`+
+         `<td class="mono">${b.block}</td>`+
+         `<td class="mono">${b.area==='log'
+             ? esc(b.link)+(b.lid!=null?(' / L#'+b.lid):'')
+             : ('序号 '+(b.seq?('#'+b.seq):'—'))}</td>`+
+         `<td>${b.used}</td><td class="mono">${esc(b.text)}</td></tr>`;
   box.innerHTML = h+'</table>';
+}
+
+function logRow(a, actions) {
+  return `<tr><td class="mono">L#${a.lid}</td><td>${esc(a.link)}</td>`+
+         `<td class="mono">${a.block!=null?a.block:'—'}</td>`+
+         `<td class="mono">${esc(a.msg)}</td>`+
+         `<td><span class="badge ${STATE_CLS[a.state]}">${STATE_LABEL[a.state]}</span></td>`+
+         `<td class="muted">${esc(a.note)}</td><td>${actions}</td></tr>`;
 }
 
 async function refresh() {
@@ -171,6 +242,12 @@ async function refresh() {
          `</div>`;
   document.getElementById('gates').innerHTML = g;
 
+  // 顺序写区概况
+  document.getElementById('logstat').innerHTML =
+    `顺序写区块 <b>${s.meta.log_first_block}~${s.meta.total_blocks-1}</b> · `+
+    `下一空块:<b class="mono">${s.meta.log_next}</b> · 剩余空块:<b>${s.meta.log_free}</b> / ${s.meta.log_blocks} · `+
+    `成功日志始终从块 ${s.meta.log_first_block} 连续排列`;
+
   // 刷盘状态
   let f = '';
   if (s.flush) {
@@ -187,9 +264,9 @@ async function refresh() {
   }
   document.getElementById('flushbox').innerHTML = f;
 
-  // 暂扣队列
+  // 普通暂扣队列
   let hd = '';
-  if (!s.held.length) hd = '<span class="muted">队列为空,没有等待中的写入。</span>';
+  if (!s.held.length) hd = '<span class="muted">队列为空,没有等待中的普通写入。</span>';
   else {
     hd = '<table><tr><th>序号</th><th>链路</th><th>块号</th><th>数据</th><th>受理时间</th><th>说明</th><th></th></tr>';
     for (const w of s.held)
@@ -201,7 +278,20 @@ async function refresh() {
   }
   document.getElementById('heldbox').innerHTML = hd;
 
-  // 最近写入
+  // 故障日志队列:暂扣 / 暂停 / 失败
+  const lq = [];
+  for (const a of s.held_logs)
+    lq.push(logRow(a, `<button class="sm primary" onclick="releaseLog(${a.lid})">放行</button>`));
+  for (const a of s.paused_logs)
+    lq.push(logRow(a, `<button class="sm primary" onclick="continueLog(${a.lid})">继续落盘</button> `+
+                      `<button class="sm danger" onclick="failLog(${a.lid})">模拟失败</button>`));
+  for (const a of s.failed_logs)
+    lq.push(logRow(a, `<button class="sm warn" onclick="retryLog(${a.lid})">重试</button>`));
+  document.getElementById('logqbox').innerHTML = lq.length
+    ? '<table><tr><th>日志号</th><th>链路</th><th>占用块</th><th>内容</th><th>状态</th><th>说明</th><th>操作</th></tr>'+lq.join('')+'</table>'
+    : '<span class="muted">没有暂扣/暂停/失败的日志追加(成功的日志见下方"最近追加"与盘面)。</span>';
+
+  // 最近普通写入
   let rc = '<table><tr><th>序号</th><th>链路</th><th>块号</th><th>数据</th><th>状态</th><th>说明</th></tr>';
   for (const w of s.recent)
     rc += `<tr><td class="mono">#${w.seq}</td><td>${esc(w.link)}</td><td>${w.block}</td>`+
@@ -210,7 +300,17 @@ async function refresh() {
           `<td class="muted">${esc(w.note)}</td></tr>`;
   document.getElementById('recentbox').innerHTML = rc+'</table>';
 
-  // 日志
+  // 最近日志追加
+  let rl = '<table><tr><th>日志号</th><th>链路</th><th>块号</th><th>内容</th><th>状态</th><th>尝试</th><th>说明</th></tr>';
+  for (const a of s.recent_logs)
+    rl += `<tr><td class="mono">L#${a.lid}</td><td>${esc(a.link)}</td>`+
+          `<td class="mono">${a.block!=null?a.block:'—'}</td>`+
+          `<td class="mono">${esc(a.msg)}</td>`+
+          `<td><span class="badge ${STATE_CLS[a.state]}">${STATE_LABEL[a.state]}</span></td>`+
+          `<td>${a.attempts}</td><td class="muted">${esc(a.note)}</td></tr>`;
+  document.getElementById('recentlogbox').innerHTML = rl+'</table>';
+
+  // 事件日志
   document.getElementById('logbox').innerHTML =
     s.log.map(e=>`<div>[${e.t}] ${esc(e.msg)}</div>`).join('') ||
     '<span class="muted">暂无事件。</span>';

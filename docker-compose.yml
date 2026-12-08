@@ -7,7 +7,8 @@ services:
     environment:
       DISK_FILE: /data/disk.img
       BLOCK_SIZE: "512"
-      NUM_BLOCKS: "64"
+      NUM_BLOCKS: "64"      # 普通块数量
+      LOG_BLOCKS: "4"       # 盘尾顺序写区(故障日志)块数,盘总块数 = 64 + 4
     volumes:
       # 绑定挂载,方便值班员在宿主机直接查看/校验真实盘文件
       - ./data:/data
